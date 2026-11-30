@@ -268,6 +268,15 @@ function SettingsPage() {
   const [isSavingTimezone, setIsSavingTimezone] = useState(false)
   const [logoutMessage, setLogoutMessage] = useState('')
   const [isLoggingOut, setIsLoggingOut] = useState(false)
+  const [subscription, setSubscription] = useState<{
+    plan: string | null
+    status: string | null
+    currentPeriodEnd: string | null
+    cancelAtPeriodEnd: boolean
+    premiumAvailable: boolean
+  } | null>(null)
+  const [isOpeningPortal, setIsOpeningPortal] = useState(false)
+  const [subscriptionMessage, setSubscriptionMessage] = useState('')
 
   useEffect(() => {
     fetch(`${apiBaseUrl}/auth/session`, { credentials: 'include' })
@@ -286,7 +295,38 @@ function SettingsPage() {
         }
       })
       .catch(() => undefined)
+
+    fetch(`${apiBaseUrl}/billing/subscription/`, { credentials: 'include' })
+      .then((response) => response.ok ? response.json() : null)
+      .then((payload) => {
+        if (payload) setSubscription(payload)
+      })
+      .catch(() => undefined)
   }, [])
+
+  const openSubscriptionPortal = async () => {
+    setSubscriptionMessage('')
+    setIsOpeningPortal(true)
+    try {
+      const csrfResponse = await fetch(`${apiBaseUrl}/csrf`, { credentials: 'include' })
+      if (!csrfResponse.ok) throw new Error('No se pudo preparar la gestión de la suscripción.')
+      const { csrfToken } = await csrfResponse.json() as { csrfToken: string }
+      const response = await fetch(`${apiBaseUrl}/billing/portal/`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
+        body: '{}',
+      })
+      const payload = await response.json() as { url?: string; error?: { message?: string } }
+      if (!response.ok) throw new Error(payload.error?.message || 'No se pudo abrir el portal.')
+      if (!payload.url) throw new Error('El portal de facturación no devolvió una dirección válida.')
+      window.location.assign(payload.url)
+    } catch (error) {
+      setSubscriptionMessage(error instanceof Error ? error.message : 'No se pudo abrir el portal.')
+    } finally {
+      setIsOpeningPortal(false)
+    }
+  }
 
   const saveSettings = async (endpoint: string, data: Record<string, string>) => {
     const csrfResponse = await fetch(`${apiBaseUrl}/csrf`, { credentials: 'include' })
@@ -375,9 +415,16 @@ function SettingsPage() {
               <span className="settings-row-label">Plan</span>
               <p>Práctica ilimitada y exámenes completos.</p>
               <div className="settings-plan-actions">
-                <strong>Gratis</strong>
-                <a href="/premium-upgrade/">Mejorar</a>
+                <strong>{subscription?.premiumAvailable ? 'Premium' : 'Gratis'}</strong>
+                {subscription?.premiumAvailable ? (
+                  <button type="button" onClick={openSubscriptionPortal} disabled={isOpeningPortal}>
+                    {isOpeningPortal ? 'Abriendo…' : 'Gestionar suscripción'}
+                  </button>
+                ) : (
+                  <a href="/premium-upgrade/">Mejorar</a>
+                )}
               </div>
+              {subscriptionMessage && <p className="settings-feedback" role="alert">{subscriptionMessage}</p>}
             </div>
 
             <div className="settings-section-divider" />
@@ -505,20 +552,61 @@ const premiumFeatures = [
   { icon: '🛡️', title: 'Garantía de devolución', description: 'Consulta las condiciones antes de contratar.' },
 ]
 
-const premiumTrialEndDate = new Date()
-premiumTrialEndDate.setDate(premiumTrialEndDate.getDate() + 7)
-const formattedPremiumTrialEndDate = new Intl.DateTimeFormat('es-ES', {
-  day: 'numeric',
-  month: 'long',
-  year: 'numeric',
-}).format(premiumTrialEndDate)
-
-function isCheckoutSessionResponse(value: unknown): value is { checkoutUrl: string } {
+function isCheckoutSessionResponse(value: unknown): value is { url: string } {
   return (
     typeof value === 'object' &&
     value !== null &&
-    'checkoutUrl' in value &&
-    typeof value.checkoutUrl === 'string'
+    'url' in value &&
+    typeof value.url === 'string'
+  )
+}
+
+function PaymentSuccessPage() {
+  const [subscription, setSubscription] = useState<{
+    status: string | null
+    premiumAvailable: boolean
+  } | null>(null)
+
+  useEffect(() => {
+    fetch(`${apiBaseUrl}/billing/subscription/`, { credentials: 'include' })
+      .then((response) => response.ok ? response.json() : null)
+      .then((payload) => setSubscription(payload))
+      .catch(() => undefined)
+  }, [])
+
+  return (
+    <div className="landing">
+      <SiteHeader />
+      <main className="api-status-page">
+        {subscription?.premiumAvailable ? (
+          <>
+            <p role="status">Tu suscripción Premium está activa.</p>
+            <a href="/settings">Gestionar suscripción</a>
+          </>
+        ) : (
+          <>
+            <p role="status">Estamos comprobando tu pago. El estado puede tardar unos instantes en activarse.</p>
+            <button type="button" onClick={() => window.location.reload()}>Comprobar de nuevo</button>
+          </>
+        )}
+        <a href="/">Volver al catálogo</a>
+      </main>
+      <SiteFooter />
+    </div>
+  )
+}
+
+function PaymentCancelPage() {
+  return (
+    <div className="landing">
+      <SiteHeader />
+      <main className="api-status-page">
+        <p role="status">El pago fue cancelado. No se ha activado ninguna suscripción.</p>
+        <a href="/premium-upgrade/">Volver a intentar el pago</a>
+        <a href="/">Ver los planes disponibles</a>
+      </main>
+      <SiteFooter />
+    </div>
   )
 }
 
@@ -539,29 +627,33 @@ function ApiStatusPage({ message, onRetry }: { message: string; onRetry?: () => 
 function PremiumUpgradePage() {
   const [isCheckoutLoading, setIsCheckoutLoading] = useState(false)
   const [checkoutError, setCheckoutError] = useState('')
+  const [authenticationRequired, setAuthenticationRequired] = useState(false)
+  const isDemoUser = window.sessionStorage.getItem(demoUserSessionKey) === 'true'
 
   const startTrial = async () => {
     setIsCheckoutLoading(true)
     setCheckoutError('')
+    setAuthenticationRequired(false)
 
     try {
-      const response = await fetch('/api/subscriptions/checkout', {
+      const csrfResponse = await fetch(`${apiBaseUrl}/csrf`, { credentials: 'include' })
+      if (!csrfResponse.ok) throw new Error('No se pudo preparar el pago.')
+      const { csrfToken } = await csrfResponse.json() as { csrfToken: string }
+
+      const response = await fetch(`${apiBaseUrl}/billing/checkout/`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          planId: 'premium-monthly',
-          successUrl: new URL('/premium-upgrade/?checkout=success', window.location.origin).toString(),
-          cancelUrl: new URL('/premium-upgrade/', window.location.origin).toString(),
-        }),
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
+        body: JSON.stringify({ planId: 'premium-monthly' }),
       })
 
+      if (response.status === 401) {
+        setAuthenticationRequired(true)
+        return
+      }
+
       if (!response.ok) {
-        throw new Error(
-          response.status === 401
-            ? 'Inicia sesión para comenzar la prueba gratuita.'
-            : 'No se pudo iniciar el pago. Inténtalo de nuevo más tarde.',
-        )
+        throw new Error('No se pudo iniciar el pago. Inténtalo de nuevo más tarde.')
       }
 
       const result: unknown = await response.json()
@@ -569,7 +661,7 @@ function PremiumUpgradePage() {
         throw new Error('El servicio de pago devolvió una respuesta no válida.')
       }
 
-      const checkoutUrl = new URL(result.checkoutUrl)
+      const checkoutUrl = new URL(result.url)
       if (
         checkoutUrl.protocol !== 'https:' ||
         !['checkout.stripe.com', 'buy.stripe.com'].includes(checkoutUrl.hostname)
@@ -677,14 +769,12 @@ function PremiumUpgradePage() {
               </svg>
             </div>
             <div className="upgrade-plan-body">
-              <strong className="upgrade-trial">7 días gratis</strong>
+              <strong className="upgrade-trial">Primer pago: 1 €</strong>
               <p className="upgrade-trial-copy">
-                Prueba gratuita hasta el <strong>{formattedPremiumTrialEndDate}</strong>
-                <br />
-                Después, 29,95 € al mes desde el <strong>{formattedPremiumTrialEndDate}</strong>
+                Paga 1 € al activar Premium y luego 29,95 € cada mes.
               </p>
               <div className="upgrade-trial-reminder">
-                🔒 Empieza tu prueba hoy — cancela cuando quieras
+                🔒 Activa Premium hoy — cancela cuando quieras
               </div>
               <button
                 type="button"
@@ -693,10 +783,18 @@ function PremiumUpgradePage() {
                 disabled={isCheckoutLoading}
                 aria-busy={isCheckoutLoading}
               >
-                {isCheckoutLoading ? 'Conectando con Stripe…' : 'Empezar prueba'}
+                {isCheckoutLoading ? 'Conectando con Stripe…' : 'Activar Premium'}
               </button>
               {checkoutError && (
                 <p className="upgrade-checkout-error" role="alert">{checkoutError}</p>
+              )}
+              {authenticationRequired && (
+                <p className="upgrade-checkout-error" role="alert">
+                  {isDemoUser
+                    ? 'La sesión demo solo permite previsualizar el perfil; no es una cuenta real y no puede contratar Premium.'
+                    : 'Necesitas una cuenta real para contratar Premium.'}
+                  {' '}<a href="/login">Inicia sesión</a> o <a href="/registro">crea una cuenta</a>.
+                </p>
               )}
             </div>
           </aside>
@@ -1272,6 +1370,7 @@ function App() {
   const [detailError, setDetailError] = useState('')
   const [retryCount, setRetryCount] = useState(0)
   const [authMessage, setAuthMessage] = useState('')
+  const [developmentVerificationUrl, setDevelopmentVerificationUrl] = useState('')
   const [isAuthLoading, setIsAuthLoading] = useState(false)
   const [personalizedRecommendations, setPersonalizedRecommendations] = useState(true)
   const authMode = window.location.pathname === '/login'
@@ -1363,6 +1462,14 @@ function App() {
     return <PremiumUpgradePage />
   }
 
+  if (currentPath === '/payment/success') {
+    return <PaymentSuccessPage />
+  }
+
+  if (currentPath === '/payment/cancel') {
+    return <PaymentCancelPage />
+  }
+
   if (examRoute && topicSlug) {
     return <TopicPracticePage oppositionSlug={examRoute[1]} topicSlug={topicSlug} />
   }
@@ -1410,6 +1517,7 @@ function App() {
                 event.preventDefault()
                 setIsAuthLoading(true)
                 setAuthMessage('')
+                setDevelopmentVerificationUrl('')
                 const form = event.currentTarget
                 const formData = new FormData(form)
                 try {
@@ -1433,9 +1541,14 @@ function App() {
                     },
                     body: JSON.stringify(payload),
                   })
-                  const result = await response.json() as { message?: string; error?: { message: string } }
+                  const result = await response.json() as {
+                    message?: string
+                    developmentVerificationUrl?: string
+                    error?: { message: string }
+                  }
                   if (!response.ok) throw new Error(result.error?.message || 'No se pudo enviar el enlace mágico.')
                   setAuthMessage(result.message || 'Revisa tu correo para continuar.')
+                  setDevelopmentVerificationUrl(result.developmentVerificationUrl || '')
                   form.reset()
                 } catch (error) {
                   setAuthMessage(error instanceof Error ? error.message : 'No se pudo enviar el enlace mágico.')
@@ -1491,6 +1604,11 @@ function App() {
             </form>
 
             {authMessage && <p className="auth-message" role="status">{authMessage}</p>}
+            {developmentVerificationUrl && (
+              <a className="auth-development-link" href={developmentVerificationUrl}>
+                Acceder ahora con el enlace de desarrollo
+              </a>
+            )}
 
             <p className="auth-switch">
               {isRegister ? '¿Ya tienes cuenta?' : '¿Aún no tienes cuenta?'}

@@ -2,6 +2,8 @@
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
+npm run dev
+
 ## Backend API
 
 The opposition catalog and opposition detail pages use the Django API at
