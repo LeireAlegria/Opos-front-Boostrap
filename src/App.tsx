@@ -627,10 +627,13 @@ function ApiStatusPage({ message, onRetry }: { message: string; onRetry?: () => 
 function PremiumUpgradePage() {
   const [isCheckoutLoading, setIsCheckoutLoading] = useState(false)
   const [checkoutError, setCheckoutError] = useState('')
+  const [authenticationRequired, setAuthenticationRequired] = useState(false)
+  const isDemoUser = window.sessionStorage.getItem(demoUserSessionKey) === 'true'
 
   const startTrial = async () => {
     setIsCheckoutLoading(true)
     setCheckoutError('')
+    setAuthenticationRequired(false)
 
     try {
       const csrfResponse = await fetch(`${apiBaseUrl}/csrf`, { credentials: 'include' })
@@ -644,12 +647,13 @@ function PremiumUpgradePage() {
         body: JSON.stringify({ planId: 'premium-monthly' }),
       })
 
+      if (response.status === 401) {
+        setAuthenticationRequired(true)
+        return
+      }
+
       if (!response.ok) {
-        throw new Error(
-          response.status === 401
-            ? 'Inicia sesión para comenzar la prueba gratuita.'
-            : 'No se pudo iniciar el pago. Inténtalo de nuevo más tarde.',
-        )
+        throw new Error('No se pudo iniciar el pago. Inténtalo de nuevo más tarde.')
       }
 
       const result: unknown = await response.json()
@@ -783,6 +787,14 @@ function PremiumUpgradePage() {
               </button>
               {checkoutError && (
                 <p className="upgrade-checkout-error" role="alert">{checkoutError}</p>
+              )}
+              {authenticationRequired && (
+                <p className="upgrade-checkout-error" role="alert">
+                  {isDemoUser
+                    ? 'La sesión demo solo permite previsualizar el perfil; no es una cuenta real y no puede contratar Premium.'
+                    : 'Necesitas una cuenta real para contratar Premium.'}
+                  {' '}<a href="/login">Inicia sesión</a> o <a href="/registro">crea una cuenta</a>.
+                </p>
               )}
             </div>
           </aside>
@@ -1358,6 +1370,7 @@ function App() {
   const [detailError, setDetailError] = useState('')
   const [retryCount, setRetryCount] = useState(0)
   const [authMessage, setAuthMessage] = useState('')
+  const [developmentVerificationUrl, setDevelopmentVerificationUrl] = useState('')
   const [isAuthLoading, setIsAuthLoading] = useState(false)
   const [personalizedRecommendations, setPersonalizedRecommendations] = useState(true)
   const authMode = window.location.pathname === '/login'
@@ -1504,6 +1517,7 @@ function App() {
                 event.preventDefault()
                 setIsAuthLoading(true)
                 setAuthMessage('')
+                setDevelopmentVerificationUrl('')
                 const form = event.currentTarget
                 const formData = new FormData(form)
                 try {
@@ -1527,9 +1541,14 @@ function App() {
                     },
                     body: JSON.stringify(payload),
                   })
-                  const result = await response.json() as { message?: string; error?: { message: string } }
+                  const result = await response.json() as {
+                    message?: string
+                    developmentVerificationUrl?: string
+                    error?: { message: string }
+                  }
                   if (!response.ok) throw new Error(result.error?.message || 'No se pudo enviar el enlace mágico.')
                   setAuthMessage(result.message || 'Revisa tu correo para continuar.')
+                  setDevelopmentVerificationUrl(result.developmentVerificationUrl || '')
                   form.reset()
                 } catch (error) {
                   setAuthMessage(error instanceof Error ? error.message : 'No se pudo enviar el enlace mágico.')
@@ -1585,6 +1604,11 @@ function App() {
             </form>
 
             {authMessage && <p className="auth-message" role="status">{authMessage}</p>}
+            {developmentVerificationUrl && (
+              <a className="auth-development-link" href={developmentVerificationUrl}>
+                Acceder ahora con el enlace de desarrollo
+              </a>
+            )}
 
             <p className="auth-switch">
               {isRegister ? '¿Ya tienes cuenta?' : '¿Aún no tienes cuenta?'}
