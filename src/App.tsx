@@ -1373,12 +1373,12 @@ function App() {
   const [developmentVerificationUrl, setDevelopmentVerificationUrl] = useState('')
   const [isAuthLoading, setIsAuthLoading] = useState(false)
   const [personalizedRecommendations, setPersonalizedRecommendations] = useState(true)
-  const authMode = window.location.pathname === '/login'
+  const currentPath = window.location.pathname.replace(/\/+$/, '') || '/'
+  const authMode = currentPath === '/login'
     ? 'login'
-    : ['/registro', '/register'].includes(window.location.pathname)
+    : ['/registro', '/register'].includes(currentPath)
       ? 'register'
       : null
-  const currentPath = window.location.pathname.replace(/\/+$/, '') || '/'
   const oppositionSlug = currentPath.match(/^\/oposiciones\/([^/]+)$/)?.[1]
   const examRoute = currentPath.match(/^\/oposiciones\/([^/]+)\/examen$/)
   const resultsRoute = currentPath.match(/^\/oposiciones\/([^/]+)\/examen\/resultado$/)
